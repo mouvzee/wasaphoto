@@ -119,47 +119,7 @@ curl -X POST -H "Authorization: 1" \
 
 ## Database schema
 
-```mermaid
-erDiagram
-    User ||--o{ Post : publishes
-    User ||--o{ Comment : writes
-    User ||--o{ Like : gives
-    Post ||--o{ Comment : has
-    Post ||--o{ Like : receives
-    User ||--o{ Follow : "follower / followed"
-    User ||--o{ Ban : "banner / banned"
-
-    User {
-        int userID PK
-        text username UK
-    }
-    Post {
-        int PhotoID PK
-        int userID FK
-        blob image
-        text caption
-        text created_at
-    }
-    Comment {
-        int commentID PK
-        int userID FK
-        int PhotoID FK
-        text lyric
-        text created_at
-    }
-    Like {
-        int userID PK, FK
-        int PhotoID PK, FK
-    }
-    Follow {
-        int followerID PK, FK
-        int followedID PK, FK
-    }
-    Ban {
-        int bannerID PK, FK
-        int bannedID PK, FK
-    }
-```
+![Database schema](doc/database-schema.png)
 
 Foreign keys are enabled (`?_foreign_keys=1`) with `ON DELETE CASCADE`, so removing a user or a photo also removes the rows that depend on it. Composite primary keys on `Like`, `Follow` and `Ban` prevent duplicates at the database level.
 
