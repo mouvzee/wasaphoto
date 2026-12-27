@@ -1,120 +1,282 @@
-# Fantastic coffee (decaffeinated)
+# WASAPhoto
 
-This repository contains the basic structure for [Web and Software Architecture](http://gamificationlab.uniroma1.it/en/wasa/) homework project.
-It has been described in class.
+> A photo-sharing social network with a documented REST API, a Go backend and a Vue.js frontend.
+> Built for the **Web and Software Architecture (WASA)** course at Sapienza University of Rome.
 
-"Fantastic coffee (decaffeinated)" is a simplified version for the WASA course, not suitable for a production environment.
-The full version can be found in the "Fantastic Coffee" repository.
+![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)
+![Vue.js](https://img.shields.io/badge/Vue.js-4FC08D?logo=vuedotjs&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-003B57?logo=sqlite&logoColor=white)
+![OpenAPI](https://img.shields.io/badge/OpenAPI-3.0-6BA539?logo=openapiinitiative&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-blue)
 
-## Project structure
+## Overview
 
-* `cmd/` contains all executables; Go programs here should only do "executable-stuff", like reading options from the CLI/env, etc.
-	* `cmd/healthcheck` is an example of a daemon for checking the health of servers daemons; useful when the hypervisor is not providing HTTP readiness/liveness probes (e.g., Docker engine)
-	* `cmd/webapi` contains an example of a web API server daemon
-* `demo/` contains a demo config file
-* `doc/` contains the documentation (usually, for APIs, this means an OpenAPI file)
-* `service/` has all packages for implementing project-specific functionalities
-	* `service/api` contains an example of an API server
-	* `service/globaltime` contains a wrapper package for `time.Time` (useful in unit testing)
-* `vendor/` is managed by Go, and contains a copy of all dependencies
-* `webui/` is an example of a web frontend in Vue.js; it includes:
-	* Bootstrap JavaScript framework
-	* a customized version of "Bootstrap dashboard" template
-	* feather icons as SVG
-	* Go code for release embedding
+WASAPhoto lets users share photos with the people who follow them. Users can post pictures, follow each other, like and comment, search for other users, and ban anyone they do not want to interact with.
 
-Other project files include:
-* `open-npm.sh` starts a new (temporary) container using `node:lts` image for safe web frontend development (you don't want to use `npm` in your system, do you?)
+The project was developed API-first:
 
-## Go vendoring
+1. The REST API was designed and documented in **OpenAPI 3** ([`doc/api.yaml`](doc/api.yaml)).
+2. The API was implemented in **Go**, backed by **SQLite**.
+3. A **Vue.js** single-page app consumes the API.
+4. Both parts ship with **Dockerfiles**.
 
-This project uses [Go Vendoring](https://go.dev/ref/mod#vendoring). You must use `go mod vendor` after changing some dependency (`go get` or `go mod tidy`) and add all files under `vendor/` directory in your commit.
+## Features
 
-For more information about vendoring:
+- **Login / sign-up in one step**: logging in with an unknown username creates the account.
+- **Profiles** with follower, following and post counts; change your username (must be unique).
+- **Photos**: upload JPEG or PNG images with a caption, view a user's photos (newest first), delete your own.
+- **Follow / unfollow** other users, and list followers and followings.
+- **Home feed**: photos from the users you follow, in reverse chronological order, with pagination.
+- **Likes and comments** on photos. Comments can be removed by their author or by the photo's owner.
+- **User search** by username prefix.
+- **Ban / unban**: see [Ban semantics](#ban-semantics) below.
 
-* https://go.dev/ref/mod#vendoring
-* https://www.ardanlabs.com/blog/2020/04/modules-06-vendoring.html
 
-## Node/NPM vendoring
+## Tech stack
 
-This repository contains the `webui/node_modules` directory with all dependencies for Vue.JS. You should commit the content of that directory and both `package.json` and `package-lock.json`.
+| Layer | Technology |
+|-------|------------|
+| API specification | OpenAPI 3.0.3 |
+| Backend | Go, [`julienschmidt/httprouter`](https://github.com/julienschmidt/httprouter), `logrus`, `ardanlabs/conf`, `gorilla/handlers` (CORS) |
+| Database | SQLite via `mattn/go-sqlite3` (photos stored as BLOBs) |
+| Frontend | Vue 3, Vue Router, Axios, Vite, Bootstrap |
+| Deployment | Docker (separate backend and frontend images) |
 
-## How to set up a new project from this template
+## Architecture
 
-You need to:
-
-* Change the Go module path to your module path in `go.mod`, `go.sum`, and in `*.go` files around the project
-* Rewrite the API documentation `doc/api.yaml`
-* If no web frontend is expected, remove `webui` and `cmd/webapi/register-webui.go`
-* If no cronjobs or health checks are needed, remove them from `cmd/`
-* Update top/package comment inside `cmd/webapi/main.go` to reflect the actual project usage, goal, and general info
-* Update the code in `run()` function (`cmd/webapi/main.go`) to connect to databases or external resources
-* Write API code inside `service/api`, and create any further package inside `service/` (or subdirectories)
-
-## How to build
-
-If you're not using the WebUI, or if you don't want to embed the WebUI into the final executable, then:
-
-```shell
-go build ./cmd/webapi/
+```
+┌──────────────────┐   REST / JSON    ┌──────────────────────────┐        ┌──────────┐
+│  Vue.js frontend │ ───────────────▶ │       Go backend         │ ─────▶ │  SQLite  │
+│  (webui/)        │  Authorization:  │  httprouter + handlers   │  SQL   │          │
+│                  │  <user id>       │  service/api → database  │        │          │
+└──────────────────┘                  └──────────────────────────┘        └──────────┘
 ```
 
-If you're using the WebUI and you want to embed it into the final executable:
+The backend is split into layers:
 
-```shell
-./open-npm.sh
-# (here you're inside the NPM container)
-npm run build-embed
-exit
-# (outside the NPM container)
-go build -tags webui ./cmd/webapi/
+- **`cmd/webapi`**: the executable. Loads configuration, opens the database, builds the router, applies CORS and (optionally) serves the embedded web UI.
+- **`service/api`**: HTTP handlers. Each endpoint lives in its own file. Handlers validate input, enforce authorization and ban rules, and translate between API types and database types.
+- **`service/database`**: all SQL. It exposes an `AppDatabase` interface, so no SQL leaks outside this package. Tables are created on startup if they do not exist.
+
+### Authentication
+
+Following the course specification, there is no real authentication. `POST /login` returns the user's numeric ID as the "token", and the client sends it back in the `Authorization` header on every other request. A request-wrapper middleware (`wrap` in `service/api/api-context-wrapper.go`) parses the header and puts the caller's ID in the request context.
+
+Handlers that act on a user's own resources (upload, delete, follow, ban, change username, read own feed) return `403 Forbidden` when the `userID` in the path differs from the caller.
+
+> ⚠️ This scheme is intentionally simplistic and **not suitable for production**: anyone who knows a user ID can impersonate that user.
+
+### Ban semantics
+
+When user A bans user B:
+
+- any follow relationship between A and B is removed in **both** directions, and B can no longer follow A;
+- B cannot view A's profile, photos, comments, likes, followers or followings (the API answers `403`);
+- B cannot like or comment on A's photos (the request is rejected);
+- A's photos no longer appear in B's feed, and A does not appear in B's search results.
+
+## API overview
+
+The full contract is in [`doc/api.yaml`](doc/api.yaml). All routes except `/login` require the `Authorization` header.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/login` | Log in, or create the user if the username is new (`200` / `201`) |
+| `GET` | `/profiles?search=<prefix>` | Search users by username prefix |
+| `GET` | `/profiles/{userID}` | Profile with follower, following and post counts |
+| `PUT` | `/profiles/{userID}/username` | Change your username |
+| `GET` | `/profiles/{userID}/feed?limit=&offset=` | Your home feed (default limit 10, max 100) |
+| `GET` / `POST` | `/profiles/{userID}/posts` | List a user's photos / upload a photo (multipart: `image`, `caption`) |
+| `DELETE` | `/profiles/{userID}/posts/{photoID}` | Delete one of your photos |
+| `PUT` / `DELETE` | `/profiles/{userID}/followings/{targetUserID}` | Follow / unfollow |
+| `GET` | `/profiles/{userID}/followings`, `/followers` | List followings / followers |
+| `PUT` / `DELETE` | `/profiles/{userID}/bans/{targetUserID}` | Ban / unban |
+| `GET` | `/profiles/{userID}/bans` | List the users you banned |
+| `PUT` / `DELETE` | `/profiles/{userID}/posts/{photoID}/likes/{likeID}` | Like / unlike a photo |
+| `GET` | `/profiles/{userID}/posts/{photoID}/likes` | List who liked a photo |
+| `GET` / `POST` | `/profiles/{userID}/posts/{photoID}/comments` | List / add comments |
+| `DELETE` | `/profiles/{userID}/posts/{photoID}/comments/{commentID}` | Delete a comment |
+
+Quick example:
+
+```bash
+# Log in (creates the user if it does not exist) and get the "token"
+curl -X POST localhost:3000/login -d '{"username":"alice"}'
+# {"User":{"UserID":1,"Username":"alice"},"Token":1}
+
+# Upload a photo
+curl -X POST -H "Authorization: 1" \
+     -F "caption=Hello world" -F "image=@photo.jpg" \
+     localhost:3000/profiles/1/posts
 ```
 
-## How to run (in development mode)
+### Validation rules
 
-You can launch the backend only using:
+- **Username**: 3 to 13 characters, unique (enforced by a `CHECK` constraint in the database; the web UI restricts it to letters, digits, `_` and `-`).
+- **Photo**: JPEG or PNG only, detected from the file content rather than the extension; caption up to 64 characters, no `/` or `\`.
+- **Search query**: 1 to 13 characters from `[a-zA-Z0-9_-]`.
 
-```shell
-go run ./cmd/webapi/
+## Database schema
+
+```mermaid
+erDiagram
+    User ||--o{ Post : publishes
+    User ||--o{ Comment : writes
+    User ||--o{ Like : gives
+    Post ||--o{ Comment : has
+    Post ||--o{ Like : receives
+    User ||--o{ Follow : "follower / followed"
+    User ||--o{ Ban : "banner / banned"
+
+    User {
+        int userID PK
+        text username UK
+    }
+    Post {
+        int PhotoID PK
+        int userID FK
+        blob image
+        text caption
+        text created_at
+    }
+    Comment {
+        int commentID PK
+        int userID FK
+        int PhotoID FK
+        text lyric
+        text created_at
+    }
+    Like {
+        int userID PK, FK
+        int PhotoID PK, FK
+    }
+    Follow {
+        int followerID PK, FK
+        int followedID PK, FK
+    }
+    Ban {
+        int bannerID PK, FK
+        int bannedID PK, FK
+    }
 ```
 
-If you want to launch the WebUI, open a new tab and launch:
+Foreign keys are enabled (`?_foreign_keys=1`) with `ON DELETE CASCADE`, so removing a user or a photo also removes the rows that depend on it. Composite primary keys on `Like`, `Follow` and `Ban` prevent duplicates at the database level.
 
-```shell
-./open-npm.sh
-# (here you're inside the NPM container)
+## Getting started
+
+### Prerequisites
+
+- Go (a C compiler is also needed, because `go-sqlite3` uses cgo)
+- Node.js and npm, for the frontend
+- Docker (optional)
+
+Dependencies are vendored (`vendor/` for Go, `webui/node_modules` for the frontend), so no download step is needed.
+
+### Run the backend
+
+```bash
+go run ./cmd/webapi
+```
+
+The API listens on `http://localhost:3000`. By default the database is stored in `/tmp/decaf.db`; choose another location with an environment variable:
+
+```bash
+CFG_DB_FILENAME=./wasaphoto.db go run ./cmd/webapi
+```
+
+| Setting | Env variable | Default |
+|---------|--------------|---------|
+| API address | `CFG_WEB_API_HOST` | `0.0.0.0:3000` |
+| Debug address | `CFG_WEB_DEBUG_HOST` | `0.0.0.0:4000` |
+| Database file | `CFG_DB_FILENAME` | `/tmp/decaf.db` |
+| Debug logging | `CFG_DEBUG` | `false` |
+| Config file | `CFG_CONFIG_PATH` | `/conf/config.yml` (an example is in [`demo/config.yml`](demo/config.yml)) |
+
+Run `go run ./cmd/webapi --help` to see every option.
+
+### Run the frontend (development)
+
+In a second terminal:
+
+```bash
+cd webui
 npm run dev
 ```
 
-## Known issues
+Open the URL printed by Vite (usually `http://localhost:5173`). The frontend talks to the backend at `http://localhost:3000`, set in `webui/vite.config.js`.
 
-### Apple M1 / ARM: `failed to load config from`...
+> The pages load Bootstrap and Font Awesome from a CDN (see `webui/index.html`), so an internet connection is needed for the UI to look right.
 
-If you use Apple M1/M2 hardware, or other ARM CPUs, you may encounter an error message saying that `esbuild` (or some other tool) has been built for another platform.
+### Single binary with the embedded UI
 
-If so, you can fix issuing these commands **only the first time**:
-
-```shell
-./open-npm.sh
-# (here you're inside the NPM container)
-npm install
-exit
-# Now you can continue as indicated in "How to build/run"
+```bash
+cd webui && npm run build-embed && cd ..
+go build -tags webui ./cmd/webapi
+./webapi
 ```
 
-**Use these instructions only if you get an error. Do not use it if your build is OK**.
+The UI is then served by the backend under `/dashboard/`.
 
-### My build works when I use `npm run dev`, however there is a Javascript crash in production/grading
+### Docker
 
-Some errors in the code are somehow not shown in `vite` development mode. To preview the code that will be used in production/grading settings, use the following commands:
+```bash
+# Backend
+docker build -t wasaphoto-backend -f Dockerfile.backend .
+docker run -p 3000:3000 \
+  -e CFG_DB_FILENAME=/app/storage/wasaphoto.db \
+  -v wasaphoto-data:/app/storage \
+  wasaphoto-backend
 
-```shell
-./open-npm.sh
-# (here you're inside the NPM container)
-npm run build-prod
-npm run preview
+# Frontend (nginx)
+docker build -t wasaphoto-frontend -f Dockerfile.frontend .
+docker run -p 8080:80 wasaphoto-frontend
 ```
+
+Then open `http://localhost:8080`. The frontend is built with the API URL `http://localhost:3000`, so the backend must be reachable at that address from your browser.
+
+## Project structure
+
+```
+.
+├── cmd/
+│   ├── webapi/            # main executable (config, DB, router, CORS, optional embedded UI)
+│   └── healthcheck/       # health-check helper inherited from the course template
+├── doc/
+│   ├── api.yaml           # OpenAPI 3 specification
+│   └── screenshots/       # images used in this README
+├── service/
+│   ├── api/               # HTTP handlers, request context, API types
+│   ├── database/          # SQL layer behind the AppDatabase interface
+│   └── globaltime/        # time wrapper (easier to test)
+├── webui/                 # Vue 3 + Vite single-page app
+│   └── src/{views,components,router,services}
+├── demo/config.yml        # sample configuration file
+├── Dockerfile.backend
+├── Dockerfile.frontend
+└── vendor/                # vendored Go dependencies
+```
+
+## Screenshots
+
+<p align="center">
+  <img src="doc/screenshots/login.png" width="48%" alt="Login page">
+  <img src="doc/screenshots/profile.png" width="48%" alt="User profile">
+</p>
+<p align="center">
+  <img src="doc/screenshots/feed.png" width="48%" alt="Home feed">
+</p>
+
+## Known limitations
+
+- Authentication is a placeholder (the user ID is the token), as required by the course specification.
+- Images are stored as BLOBs in SQLite, which is simple but does not scale to large photo collections.
+- The frontend API URL is hard-coded at build time.
+
+## Credits
+
+Based on the "Fantastic Coffee (decaffeinated)" template by Enrico Bassetti, provided for the WASA course at Sapienza University of Rome.
 
 ## License
 
-See [LICENSE](LICENSE).
+Released under the MIT License. See [LICENSE](LICENSE).
